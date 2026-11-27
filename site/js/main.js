@@ -64,6 +64,117 @@ document.addEventListener('click',function(e){var a=e.target.closest('a[href="#"
   restart();
 })();
 
+/* ---- ui-js/10-company-menu.js ---- */
+(function () {
+  const menus = document.querySelectorAll('.header details.catalog-menu');
+  const mobileToggle = document.getElementById('nav-toggle');
+  const closeDelay = 220;
+
+  for (const menu of menus) {
+    const summary = menu.querySelector('summary');
+    const desktop = Boolean(menu.closest('.nav'));
+    let closeTimer;
+    let pointerInside = false;
+
+    function close() {
+      clearTimeout(closeTimer);
+      menu.open = false;
+    }
+
+    if (desktop) {
+      menu.addEventListener('pointerenter', (event) => {
+        if (event.pointerType !== 'mouse') return;
+        pointerInside = true;
+        clearTimeout(closeTimer);
+        menu.open = true;
+      });
+
+      menu.addEventListener('pointerleave', (event) => {
+        if (event.pointerType !== 'mouse') return;
+        pointerInside = false;
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => {
+          if (!menu.querySelector('.catalog-menu-list :focus')) close();
+        }, closeDelay);
+      });
+
+      summary.addEventListener('click', (event) => {
+        if (event.pointerType === 'mouse') event.preventDefault();
+      });
+    }
+
+    menu.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      event.preventDefault();
+      close();
+      summary.focus();
+    });
+
+    menu.addEventListener('focusout', (event) => {
+      if (event.relatedTarget && !menu.contains(event.relatedTarget) && !pointerInside) close();
+    });
+
+    document.addEventListener('click', (event) => {
+      if (!menu.contains(event.target)) close();
+    });
+  }
+
+  mobileToggle?.addEventListener('change', () => {
+    if (mobileToggle.checked) return;
+    for (const menu of menus) menu.open = false;
+  });
+})();
+
+/* ---- ui-js/19-temperature-filters.js ---- */
+/* Filters for local temperature-catalog subsections. */
+document.querySelectorAll('[data-temperature-list]').forEach(function (section) {
+  var form = section.querySelector('.cat-filters');
+  var details = form.querySelector('.cat-filter-details');
+  if (window.matchMedia('(max-width: 980px)').matches) details.open = false;
+  var results = section.querySelector('[data-temperature-results]');
+  var sort = section.querySelector('[data-series-sort]');
+  var count = section.querySelector('[data-series-count]');
+  var empty = section.querySelector('[data-series-empty]');
+  var entries = Array.from(results.children, function (node) {
+    return { node: node, item: JSON.parse(node.dataset.temperatureItem) };
+  });
+
+  function update() {
+    var filters = new FormData(form);
+    var query = filters.get('q').trim().toLowerCase();
+    var from = filters.get('t_from');
+    var to = filters.get('t_to');
+    var ordered = sort && sort.value === 'stock' ? entries.slice().sort(function (a, b) {
+      return Number(Boolean(b.item.inStock)) - Number(Boolean(a.item.inStock));
+    }) : entries;
+    var visible = 0;
+    ordered.forEach(function (entry) {
+      var item = entry.item;
+      var match = ['output', 'protection', 'interval', 'inStock'].every(function (key) {
+        var selected = filters.getAll(key);
+        return selected.length === 0 || selected.some(function (value) {
+          return Array.isArray(item[key]) ? item[key].includes(value) : item[key] === value;
+        });
+      });
+      match = match && item.code.toLowerCase().includes(query);
+      if (from && to && Number(from) > Number(to)) match = false;
+      if (from) match = match && Boolean(item.temperature && item.temperature[0] <= Number(from));
+      if (to) match = match && Boolean(item.temperature && item.temperature[1] >= Number(to));
+      entry.node.hidden = !match;
+      if (match) visible++;
+      results.appendChild(entry.node);
+    });
+    count.textContent = visible;
+    empty.hidden = visible > 0;
+  }
+
+  form.addEventListener('submit', function (event) { event.preventDefault(); });
+  form.addEventListener('input', update);
+  form.addEventListener('reset', function () { requestAnimationFrame(update); });
+  if (sort) sort.addEventListener('change', update);
+  update();
+});
+
 /* ---- ui-js/20-list-more.js ---- */
 /* «Показать ещё»: loads ?page=N+1, appends its [data-list] items to the current list,
    marks loaded page numbers (.is-loaded), hides the button on the last page.
@@ -281,40 +392,170 @@ document.addEventListener('click',function(e){var a=e.target.closest('a[href="#"
 })();
 
 /* ---- ui-js/30-stock.js ---- */
-/* Stock page: search by designation + category tabs, client-side over the rendered rows. */
+/* Stock search, pagination and row selection over the rendered table. */
 (function () {
   'use strict';
   var box = document.querySelector('[data-stock]');
   if (!box) return;
+
+  var pageSize = 50;
   var search = box.querySelector('[data-stock-search]');
   var tabs = box.querySelectorAll('[data-stock-cat]');
-  var rows = box.querySelectorAll('tbody tr');
+  var rows = Array.from(box.querySelectorAll('tbody tr[data-product]'));
   var empty = box.querySelector('[data-stock-empty]');
-  var cat = 'all';
+  var selection = box.querySelector('[data-stock-selection]');
+  var selectionCount = box.querySelector('[data-stock-selection-count]');
+  var selectAll = box.querySelectorAll('[data-stock-select-all]');
+  var pagination = box.querySelector('[data-stock-pagination]');
+  var more = box.querySelector('[data-stock-more]');
+  var prev = box.querySelector('[data-stock-prev]');
+  var next = box.querySelector('[data-stock-next]');
+  var pageLabel = box.querySelector('[data-stock-page-label]');
+  var invoice = document.getElementById('invoice');
+  var invoiceTitle = invoice.querySelector('[data-stock-invoice-title]');
+  var invoiceItems = invoice.querySelector('[data-stock-invoice-items]');
+  var allTitle = invoiceTitle.textContent;
+  var selectMobile = box.querySelector('[data-stock-select-mobile]');
+  var category = 'all';
+  var firstPage = 1;
+  var lastPage = 1;
+  var pageCount = 0;
 
-  function norm(s) { return (s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+  function checkbox(row) { return row.querySelector('[data-stock-select]'); }
+  function norm(value) { return value.toLowerCase().replace(/\s+/g, ' ').trim(); }
+  function visibleRows() { return rows.filter(function (row) { return !row.hidden; }); }
+  function selectedRows() { return rows.filter(function (row) { return checkbox(row).checked; }); }
 
-  function apply() {
-    var q = norm(search && search.value);
-    var shown = 0;
-    rows.forEach(function (r) {
-      var ok = (cat === 'all' || r.getAttribute('data-cat') === cat) &&
-        (!q || norm(r.getAttribute('data-product') + ' ' + r.getAttribute('data-name')).indexOf(q) !== -1);
-      r.hidden = !ok;
-      if (ok) shown++;
+  function updateSelection() {
+    var visible = visibleRows();
+    var visibleSelected = visible.filter(function (row) { return checkbox(row).checked; }).length;
+    selectAll.forEach(function (input) {
+      input.disabled = visible.length === 0;
+      input.checked = visible.length > 0 && visibleSelected === visible.length;
+      input.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
     });
-    if (empty) empty.hidden = shown > 0;
+    selectMobile.hidden = visible.length === 0;
+    var count = selectedRows().length;
+    var ending = new Intl.PluralRules('ru').select(count);
+    var noun = { one: 'позиция', few: 'позиции', many: 'позиций' }[ending] || 'позиции';
+    selectionCount.textContent = 'Выбрано: ' + count + '\u00a0' + noun;
+    selection.hidden = count === 0;
   }
 
-  tabs.forEach(function (t) {
-    t.addEventListener('click', function () {
-      cat = t.getAttribute('data-stock-cat');
-      tabs.forEach(function (x) {
-        x.classList.toggle('is-active', x === t);
-        x.setAttribute('aria-pressed', x === t ? 'true' : 'false');
+  function setArrow(arrow, disabled) {
+    arrow.disabled = disabled;
+    arrow.classList.toggle('is-disabled', disabled);
+  }
+
+  function renderPagination() {
+    pagination.hidden = pageCount <= 1;
+    more.hidden = lastPage >= pageCount;
+    setArrow(prev, firstPage <= 1);
+    setArrow(next, lastPage >= pageCount);
+    pageLabel.textContent = lastPage + ' из ' + pageCount;
+    pagination.querySelectorAll('[data-stock-page], .pager-gap').forEach(function (el) { el.remove(); });
+    var previousNumber = 0;
+    for (var page = 1; page <= pageCount; page++) {
+      if (page !== 1 && page !== pageCount && Math.abs(page - lastPage) > 1 && !(lastPage <= 2 && page <= 3)) continue;
+      if (page - previousNumber > 1) {
+        var gap = document.createElement('span');
+        gap.className = 'pager-gap';
+        gap.textContent = '…';
+        pageLabel.before(gap);
+      }
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pager-num';
+      button.dataset.stockPage = page;
+      button.textContent = page;
+      button.setAttribute('aria-label', 'Страница ' + page);
+      if (page === lastPage) {
+        button.classList.add('is-current');
+        button.setAttribute('aria-current', 'page');
+      } else if (page >= firstPage && page < lastPage) {
+        button.classList.add('is-loaded');
+      }
+      pageLabel.before(button);
+      previousNumber = page;
+    }
+  }
+
+  function render() {
+    var query = norm(search.value);
+    var matched = 0;
+    rows.forEach(function (row) {
+      var match = (category === 'all' || row.dataset.cat === category) &&
+        norm(row.dataset.product + ' ' + row.dataset.name).includes(query);
+      row.hidden = !match || matched < (firstPage - 1) * pageSize || matched >= lastPage * pageSize;
+      if (match) matched++;
+    });
+    empty.hidden = matched > 0;
+    pageCount = Math.ceil(matched / pageSize);
+    renderPagination();
+    updateSelection();
+  }
+
+  function changePage(page, append) {
+    if (page < 1 || page > pageCount) return;
+    if (!append) firstPage = page;
+    lastPage = page;
+    render();
+    if (!append || more.hidden) {
+      var row = visibleRows()[0];
+      if (row) checkbox(row).focus();
+    }
+  }
+
+  function resetPages() {
+    firstPage = 1;
+    lastPage = 1;
+    render();
+  }
+
+  function setInvoice(items) {
+    invoice.dataset.stockInvoiceItems = JSON.stringify(items);
+    invoiceTitle.textContent = items.length ? invoiceTitle.dataset.selectedTitle : allTitle;
+    invoiceItems.replaceChildren();
+    items.forEach(function (code) {
+      var item = document.createElement('li');
+      item.textContent = code;
+      invoiceItems.appendChild(item);
+    });
+    invoiceItems.hidden = items.length === 0;
+  }
+
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      category = tab.dataset.stockCat;
+      tabs.forEach(function (item) {
+        item.classList.toggle('is-active', item === tab);
+        item.setAttribute('aria-pressed', item === tab ? 'true' : 'false');
       });
-      apply();
+      resetPages();
     });
   });
-  if (search) search.addEventListener('input', apply);
+  search.addEventListener('input', resetPages);
+  rows.forEach(function (row) { checkbox(row).disabled = false; });
+  selectAll.forEach(function (input) {
+    input.addEventListener('change', function () {
+      visibleRows().forEach(function (row) { checkbox(row).checked = input.checked; });
+      updateSelection();
+    });
+  });
+  box.addEventListener('change', function (event) {
+    if (event.target.matches('[data-stock-select]')) updateSelection();
+  });
+  pagination.addEventListener('click', function (event) {
+    var button = event.target.closest('button');
+    if (!button) return;
+    if (button === more) changePage(lastPage + 1, true);
+    else if (button === prev) changePage(firstPage - 1, false);
+    else if (button === next) changePage(lastPage + 1, false);
+    else if (button.dataset.stockPage) changePage(Number(button.dataset.stockPage), false);
+  });
+  box.querySelector('[data-stock-invoice-selected]').addEventListener('click', function () {
+    setInvoice(selectedRows().map(function (row) { return row.dataset.product; }));
+  });
+  document.querySelector('[data-stock-invoice-all]').addEventListener('click', function () { setInvoice([]); });
+  render();
 })();

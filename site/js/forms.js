@@ -95,6 +95,11 @@
       data.append('form', form.getAttribute('data-form'));
       data.append('consent_text_version', '2025-09-01');
       if (form.getAttribute('data-form') === 'order') data.append('items', JSON.stringify(Order.items()));
+      if (form.getAttribute('data-form') === 'invoice') {
+        var invoice = form.closest('#invoice');
+        var items = invoice && invoice.dataset.stockInvoiceItems;
+        if (items && items !== '[]') data.append('items', items);
+      }
 
       btn.setAttribute('aria-busy', 'true');
       var endpoint = form.getAttribute('data-endpoint');
@@ -146,7 +151,7 @@
     render: function () {
       var n = Order.count();
       document.querySelectorAll('[data-order-count]').forEach(function (el) {
-        el.textContent = n || '';
+        el.textContent = n;
         el.setAttribute('data-count', n);
       });
     }
